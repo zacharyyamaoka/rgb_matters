@@ -10,3 +10,7 @@ events.out.*
 /vis
 /weights
 /gen_data
+# Python bytecode and cache
+__pycache__/
+**/__pycache__/
+*.py[cod]
