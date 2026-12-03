@@ -10,10 +10,14 @@
 
 set -u
 RUN_DIR=$1; ARCHIVE=$2; GB=$3; shift 3
-CELLS=${RGBM_SCORE_CELLS:-"M4.rgb_matters.rs_upstream@graspnet1b/seen/realsense M4.rgb_matters.rs_upstream+gtseg@graspnet1b/seen/realsense"}
+# rs_upstream = the stock (published-protocol) extraction, +gtseg = the July/paper
+# GT-segmentation workspace, candidate.v4 = the extraction lane's best (v4) decode
+CELLS=${RGBM_SCORE_CELLS:-"M4.rgb_matters.rs_upstream@graspnet1b/seen/realsense M4.rgb_matters.rs_upstream+gtseg@graspnet1b/seen/realsense M4.rgb_matters.candidate.v4@graspnet1b/seen/realsense"}
 # worker python: an NVMe copy of the rgb_matters venv starts in seconds (the
 # stock one on /archive took 10+ min to import torch under load)
 export RGBM_PYTHON=${RGBM_PYTHON:-/home/bam/.local/share/rgbm_train/venv/bin/python}
+# the training run holds ~7 GB of the GPU: smaller collision-check chunks (exact)
+export GRASP_BENCH_DETECT_ELEMENT_BUDGET=${GRASP_BENCH_DETECT_ELEMENT_BUDGET:-5e7}
 mkdir -p "$ARCHIVE"
 log() { echo "[$(date '+%m-%d %H:%M:%S')] $*" | tee -a "$RUN_DIR/score.log"; }
 
@@ -27,12 +31,19 @@ for IT in "$@"; do
   sleep 30   # the snapshot is renamed into place whole; give the run a moment anyway
   log "iter $IT: archiving $CKPT"
   ionice -c3 cp -p "$CKPT" "$ARCHIVE/" || log "archive copy failed (kept going)"
+  ALL_OK=1
   for CELL in $CELLS; do
+    MARK="$CKPT.$(echo "$CELL" | tr '/@+' '___').ok"
+    [ -f "$MARK" ] && continue
     log "iter $IT: scoring $CELL"
-    (cd "$GB" && env -u VIRTUAL_ENV RGBM_UPSTREAM_CHECKPOINT="$CKPT" .venv/bin/grasp-bench run \
+    (cd "$GB" && env -u VIRTUAL_ENV RGBM_UPSTREAM_CHECKPOINT="$CKPT" GRASP_BENCH_RGB_MATTERS_CHECKPOINT="$CKPT" .venv/bin/grasp-bench run \
         --cell "$CELL" --notes "rs_rgb_upstream_20261203 iter $IT $CKPT") >> "$RUN_DIR/score.log" 2>&1
-    log "iter $IT: $CELL rc=$?"
+    RC=$?
+    log "iter $IT: $CELL rc=$RC"
+    if [ "$RC" -eq 0 ]; then touch "$MARK"; else ALL_OK=0; fi
   done
+  # a failed cell exits non-zero so systemd restarts the scorer and retries it
+  [ "$ALL_OK" -eq 1 ] || { log "iter $IT: a cell failed - exiting for a retry"; exit 1; }
   touch "$CKPT.scored"
 done
 log "all requested iterations scored"
