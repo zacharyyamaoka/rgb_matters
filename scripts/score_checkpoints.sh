@@ -11,6 +11,9 @@
 set -u
 RUN_DIR=$1; ARCHIVE=$2; GB=$3; shift 3
 CELLS=${RGBM_SCORE_CELLS:-"M4.rgb_matters.rs_upstream@graspnet1b/seen/realsense M4.rgb_matters.rs_upstream+gtseg@graspnet1b/seen/realsense"}
+# worker python: an NVMe copy of the rgb_matters venv starts in seconds (the
+# stock one on /archive took 10+ min to import torch under load)
+export RGBM_PYTHON=${RGBM_PYTHON:-/home/bam/.local/share/rgbm_train/venv/bin/python}
 mkdir -p "$ARCHIVE"
 log() { echo "[$(date '+%m-%d %H:%M:%S')] $*" | tee -a "$RUN_DIR/score.log"; }
 
