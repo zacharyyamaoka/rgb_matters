@@ -17,6 +17,9 @@ CELLS=${RGBM_SCORE_CELLS:-"M4.rgb_matters.rs_upstream@graspnet1b/seen/realsense 
 # stock one on /archive took 10+ min to import torch under load)
 export RGBM_PYTHON=${RGBM_PYTHON:-/home/bam/.local/share/rgbm_train/venv/bin/python}
 export GRASP_BENCH_RGB_MATTERS_PYTHON=${GRASP_BENCH_RGB_MATTERS_PYTHON:-$RGBM_PYTHON}  # the stock factories' override
+# the GraspNet judge workers run the same venv (fork graspnetAPI, same bytes); on
+# /archive they sat in IO wait for 20+ min per judge under load
+export GRASP_BENCH_GRASPNET_PYTHON=${GRASP_BENCH_GRASPNET_PYTHON:-$RGBM_PYTHON}
 # the training run holds ~7 GB of the GPU: smaller collision-check chunks (exact)
 export GRASP_BENCH_DETECT_ELEMENT_BUDGET=${GRASP_BENCH_DETECT_ELEMENT_BUDGET:-5e7}
 mkdir -p "$ARCHIVE"
