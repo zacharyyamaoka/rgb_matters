@@ -27,7 +27,10 @@ log() { echo "[$(date '+%m-%d %H:%M:%S')] $*" | tee -a "$RUN_DIR/score.log"; }
 
 for IT in "$@"; do
   CKPT=$RUN_DIR/rgbd_resnet_iter_$IT.pth
-  [ -f "$CKPT.scored" ] && continue
+  # skip only when every requested cell already has its .ok marker
+  TODO=0
+  for CELL in $CELLS; do [ -f "$CKPT.$(echo "$CELL" | tr '/@+' '___').ok" ] || TODO=1; done
+  [ "$TODO" -eq 0 ] && continue
   until [ -f "$CKPT" ]; do
     [ -f "$RUN_DIR/STOP" ] && { log "STOP - exiting"; exit 0; }
     sleep 120
