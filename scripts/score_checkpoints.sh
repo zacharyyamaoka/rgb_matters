@@ -16,6 +16,7 @@ CELLS=${RGBM_SCORE_CELLS:-"M4.rgb_matters.rs_upstream@graspnet1b/seen/realsense 
 # worker python: an NVMe copy of the rgb_matters venv starts in seconds (the
 # stock one on /archive took 10+ min to import torch under load)
 export RGBM_PYTHON=${RGBM_PYTHON:-/home/bam/.local/share/rgbm_train/venv/bin/python}
+export GRASP_BENCH_RGB_MATTERS_PYTHON=${GRASP_BENCH_RGB_MATTERS_PYTHON:-$RGBM_PYTHON}  # the stock factories' override
 # the training run holds ~7 GB of the GPU: smaller collision-check chunks (exact)
 export GRASP_BENCH_DETECT_ELEMENT_BUDGET=${GRASP_BENCH_DETECT_ELEMENT_BUDGET:-5e7}
 mkdir -p "$ARCHIVE"
