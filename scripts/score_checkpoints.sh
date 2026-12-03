@@ -41,6 +41,7 @@ for IT in "$@"; do
     RC=$?
     log "iter $IT: $CELL rc=$RC"
     if [ "$RC" -eq 0 ]; then touch "$MARK"; else ALL_OK=0; fi
+    "$RGBM_PYTHON" "$(dirname "$0")/ap_vs_iter.py" "$RUN_DIR" > /dev/null 2>> "$RUN_DIR/score.log"
   done
   # a failed cell exits non-zero so systemd restarts the scorer and retries it
   [ "$ALL_OK" -eq 1 ] || { log "iter $IT: a cell failed - exiting for a retry"; exit 1; }
