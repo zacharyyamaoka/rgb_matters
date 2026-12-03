@@ -107,7 +107,10 @@ def eval_once(
             if best_precision_0_5 < mean_precision_0_5:
                 print(f"### New Best Result On {split} 0.5 ###")
                 best_precision_0_5 = mean_precision_0_5
-            if mean_topk_acc_0_8 > 0.3:
+            # WHY skipped under --run_dir: upstream writes a 221 MB snapshot at
+            # every 400-iteration eval once topk_acc > 0.3 (~66 GB per run);
+            # train.py's run_dir mode keeps its own iter snapshots instead
+            if mean_topk_acc_0_8 > 0.3 and getattr(args, "run_dir", None) is None:
                 if split == "test":
                     state_dict = dict()
                     state_dict["total_iter"] = num_iter
@@ -270,7 +273,10 @@ def eval_once_depth(
             if best_precision_0_5 < mean_precision_0_5:
                 print(f"### New Best Result On {split} 0.5 ###")
                 best_precision_0_5 = mean_precision_0_5
-            if mean_topk_acc_0_8 > 0.3:
+            # WHY skipped under --run_dir: upstream writes a 221 MB snapshot at
+            # every 400-iteration eval once topk_acc > 0.3 (~66 GB per run);
+            # train.py's run_dir mode keeps its own iter snapshots instead
+            if mean_topk_acc_0_8 > 0.3 and getattr(args, "run_dir", None) is None:
                 if split == "test":
                     state_dict = dict()
                     state_dict["total_iter"] = num_iter
