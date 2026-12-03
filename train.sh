@@ -31,7 +31,10 @@ then
 
 else
     echo "Using Single GPU:${gpu}"
-    python3 train.py \
+    # use repo venv if present so nohup/cron runs don't pick up system python
+    PY=python3
+    [ -x .venv/bin/python ] && PY=.venv/bin/python
+    $PY train.py \
     --cfg $type.yaml \
     --tb_log tb_log/tb_log_$type
 fi
