@@ -33,7 +33,7 @@ def eval_once(
             rgb, _, label, normal = batch_data
             rgb = rgb.cuda(non_blocking=True)
             normal = normal.cuda(non_blocking=True)
-            label = label.cuda(non_blocking=True)
+            label = label.cuda(non_blocking=True).float()  # cached labels are bool
             prob_map = net(rgb, normal)
             (
                 acc_true_0_5,

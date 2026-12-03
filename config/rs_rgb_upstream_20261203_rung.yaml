@@ -1,0 +1,45 @@
+# MIDDLE RUNG of rs_rgb_upstream_20261203: 2000 iters on scenes 0-4.
+# recipe on one GPU. Diffs from upstream, each a fork-only key or value:
+#   batch_size 16  upstream trains with train.sh on 2 GPUs x 8 (DDP averages the
+#                  two halves) = the paper's "batchsize of 16"; one GPU x 16 is
+#                  the same gradient per iteration
+#   split custom   train = scenes 0-99 (= upstream "train"); the in-training
+#                  80-frame monitor eval draws from test_seen 100-129 instead of
+#                  all of 100-189 (only the cached scenes; monitor only)
+#   cache_dir      NVMe copy of the resized rgb + labels (identical tensors,
+#                  tests/test_cache.py)
+#   seed           data order seed (resumable sampler)
+#   save_*/keep_*  checkpoint cadence (upstream: every 100 iters)
+batch_size: 16
+eval_batch_size: 1
+eval_train_batch_num: 80
+eval_test_batch_num: 80
+train_camera: realsense
+test_camera: realsense
+lr: 4e-4
+lr_decay: 0.8
+grad_clip: 5.0
+iters: 2000
+num_layers: 50
+use_normal: False
+normal_only: False
+augmentation:
+  grayscale: False
+  colorjitter_scale: 0
+  random_crop: 0
+
+split:
+  test_split: custom
+  train_split: custom
+  train_scene_ids: [0, 1, 2, 3, 4]
+  test_scene_ids: [100, 101]
+
+loss:
+  pos: 1.0
+  neg: 1.0
+
+cache_dir: /home/bam/.local/share/rgbm_cache
+seed: 0
+save_latest_every: 500
+save_iter_every: 1000
+keep_iter_every: 1000

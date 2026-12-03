@@ -14,7 +14,14 @@ from rgb_matters.net.acc import Acc_v2
 from rgb_matters.net.rgb_normal_net import RGBNormalNet
 from rgb_matters.constant import GRASPNET_ROOT, LABEL_DIR
 from rgb_matters.net.eval import eval_once
+from rgb_matters.train_state import (
+    ResumableShuffleSampler,
+    TrainState,
+    load_checkpoint,
+    save_checkpoint,
+)
 
+import json
 import time
 import argparse
 import os
@@ -49,7 +56,15 @@ parser.add_argument(
     "--resume",
     default=None,
     type=str,
-    help="Checkpoint state_dict file to resume training from",
+    help="Checkpoint to resume from: a path (relative paths are under "
+    "--save_folder), or 'auto' = <run_dir>/latest.pth if it exists",
+)
+parser.add_argument(
+    "--run_dir",
+    default=None,
+    type=str,
+    help="fixed output folder for checkpoints, tensorboard and ledger.jsonl "
+    "(default: upstream's <save_folder>/<cfg>_<time> per launch)",
 )
 parser.add_argument(
     "--tb_log_dir", default="tb_log", help="Folder to save tensorboard logs"
@@ -59,6 +74,13 @@ parser.add_argument(
 )
 parser.add_argument(
     "--local_rank", default=0, type=int, help="node rank for distributed training"
+)
+parser.add_argument(
+    "--max_iter",
+    default=0,
+    type=int,
+    help="hard cap on total iterations (0 = start_iter + config iters); "
+    "lets a resume-on-crash wrapper stop at the intended total",
 )
 
 args = parser.parse_args()
@@ -91,6 +113,15 @@ pos_weight = train_config["loss"]["pos"]
 neg_weight = train_config["loss"]["neg"]
 test_split = train_config["split"]["test_split"]
 train_split = train_config["split"]["train_split"]
+# fork-only optional keys (absent from upstream configs = upstream behaviour)
+train_scene_ids = train_config["split"].get("train_scene_ids", [])
+test_scene_ids = train_config["split"].get("test_scene_ids", [])
+cache_dir = train_config.get("cache_dir")
+seed = int(train_config.get("seed", 0))
+save_latest_every = int(train_config.get("save_latest_every", 100))
+save_iter_every = int(train_config.get("save_iter_every", 4000))
+keep_iter_every = int(train_config.get("keep_iter_every", 0))
+torch.manual_seed(seed)
 
 if args.local_rank == 0:
     print("\033[034mtraining args:{}\033[0m".format(args))
@@ -120,14 +151,48 @@ net.train()
 if args.cuda:
     net = net.cuda()
 
-if args.resume is not None:
-    state_dict = torch.load(os.path.join(args.save_folder, args.resume))
-    start_iter = state_dict["total_iter"]
-    net.load_state_dict(state_dict["net"])
-    print(f"\033[034mresumed {os.path.join(args.save_folder, args.resume)}\033[0m")
+# config loss.pos/neg weights were parsed but never used upstream
+# (rgb_matters_Loss is commented out); pos=neg=1 keeps released behavior.
+mse = nn.MSELoss().cuda()
 
+
+def criterion(prob_map, label):
+    if pos_weight != 1.0 or neg_weight != 1.0:
+        w = neg_weight + (pos_weight - neg_weight) * label
+        return (w * (prob_map - label) ** 2).mean()
+    return mse(prob_map, label)
+
+
+train_state = TrainState(
+    net, lr=lr, lr_decay=lr_decay, grad_clip=grad_clip, loss_fn=criterion
+)
+
+if args.run_dir is not None:
+    weights_folder = args.run_dir
+    tb_dir = os.path.join(args.run_dir, "tb")
 else:
-    start_iter = 0
+    time_str = time.ctime().replace(":", "-").replace(" ", "-")
+    weights_folder = os.path.join(
+        args.save_folder, f'{args.cfg.replace(".yaml","")}_{time_str}'
+    )
+    tb_dir = args.tb_log_dir + "_" + time_str
+os.makedirs(weights_folder, exist_ok=True)
+
+resume_path = args.resume
+if resume_path == "auto":
+    candidate = os.path.join(weights_folder, "latest.pth")
+    resume_path = candidate if os.path.exists(candidate) else None
+elif resume_path is not None and not os.path.isabs(resume_path):
+    resume_path = os.path.join(args.save_folder, resume_path)
+if resume_path is not None:
+    # net + optimizer + lr + iteration (TrainState.load_state_dict); an old
+    # net-only checkpoint resumes on the schedule's lr with a fresh Adam
+    train_state.load_state_dict(load_checkpoint(resume_path, map_location="cuda"))
+    print(
+        f"\033[034mresumed {resume_path} at iter {train_state.num_iter}, "
+        f"lr {train_state.lr}\033[0m"
+    )
+start_iter = train_state.num_iter
 
 if torch.cuda.device_count() > 1:
     if args.local_rank == 0:
@@ -135,6 +200,7 @@ if torch.cuda.device_count() > 1:
     net = torch.nn.parallel.DistributedDataParallel(
         net, device_ids=[args.local_rank], find_unused_parameters=True
     )
+    train_state.net = net  # step through the DDP wrapper so gradients sync
 
 graspnet_test = GraspNetDataset(
     graspnet_root=args.dataset_root,
@@ -145,6 +211,8 @@ graspnet_test = GraspNetDataset(
     grayscale=grayscale,
     colorjitter_scale=0,
     random_crop=0,
+    scene_ids=test_scene_ids,
+    cache_dir=cache_dir,
 )
 
 graspnet_train = GraspNetDataset(
@@ -156,6 +224,8 @@ graspnet_train = GraspNetDataset(
     grayscale=grayscale,
     colorjitter_scale=colorjitter_scale,
     random_crop=random_crop,
+    scene_ids=train_scene_ids,
+    cache_dir=cache_dir,
 )
 if torch.cuda.device_count() > 1:
     train_sampler = torch.utils.data.distributed.DistributedSampler(
@@ -170,23 +240,35 @@ if torch.cuda.device_count() > 1:
 if args.local_rank == 0:
     print("\033[034mdataset loaded\033[0m")
 if torch.cuda.device_count() == 1:
+    # persistent_workers: eval loaders are re-iterated every 400 iters; without
+    # it every eval respawns worker processes (~100s of spawn cycles per run),
+    # which is where the 2026-07-10 deadlock hung the whole training
     eval_test_dataloader = DataLoader(
         graspnet_test,
         shuffle=True,
         batch_size=eval_batch_size,
-        num_workers=args.num_workers,
+        num_workers=2,  # eval loaders may read /archive (HDD shared with the arm)
+        persistent_workers=True,
     )
     eval_train_dataloader = DataLoader(
         graspnet_train,
         shuffle=False,
         batch_size=eval_batch_size,
-        num_workers=args.num_workers,
+        num_workers=2,  # eval loaders may read /archive (HDD shared with the arm)
+        persistent_workers=True,
     )
+    # WHY a resumable sampler instead of shuffle=True: a resume continues the
+    # exact sample order of the uninterrupted run (one endless stream of
+    # seeded per-epoch permutations, started at num_iter * batch_size)
     dataloader = DataLoader(
         graspnet_train,
-        shuffle=True,
+        sampler=ResumableShuffleSampler(
+            len(graspnet_train), seed=seed, start_sample=start_iter * batch_size
+        ),
         batch_size=batch_size,
         num_workers=args.num_workers,
+        persistent_workers=True,
+        pin_memory=True,
     )
 elif torch.cuda.device_count() > 1:
     eval_test_dataloader = DataLoader(
@@ -219,127 +301,128 @@ cal_accuracy_0_5 = cal_accuracy_0_5.cuda()
 cal_accuracy_0_8 = Acc_v2(thresh=0.8)
 cal_accuracy_0_8 = cal_accuracy_0_8.cuda()
 
-# criterion = rgb_matters_Loss(
-criterion = nn.MSELoss()
-criterion = criterion.cuda()
-
-optimizer = optim.Adam(net.parameters(), lr=lr)
-
-
-time_str = time.ctime()
-time_str = time_str.replace(":", "-")
-time_str = time_str.replace(" ", "-")
 if args.local_rank == 0:
-    writer = SummaryWriter(args.tb_log_dir + "_" + time_str)
+    writer = SummaryWriter(tb_dir)
+    ledger = open(os.path.join(weights_folder, "ledger.jsonl"), "a")
 else:
     writer = None
 
-weights_folder = os.path.join(
-    args.save_folder, f'{args.cfg.replace(".yaml","")}_{time_str}'
-)
-if not os.path.exists(weights_folder):
-    os.makedirs(weights_folder)
+# WHY `iters` is the run total when --run_dir is set: upstream adds iters to
+# the resumed iteration, so every crash-resume extended the run (July: 123,200)
+end_iter = iters if args.run_dir is not None else start_iter + iters
+if args.max_iter > 0:
+    end_iter = min(end_iter, args.max_iter)
 
-num_iter = start_iter
-end_iter = start_iter + iters
 
-best_test_precision_0_8 = 0.0
-best_test_precision_0_5 = 0.0
-best_train_precision_0_8 = 0.0
-best_train_precision_0_5 = 0.0
-
-while num_iter <= end_iter:
-    for batch_num, batch_data in enumerate(dataloader):
-        if num_iter % 400 == 0 and not num_iter == 0:
-            best_test_precision_0_5, best_test_precision_0_8 = eval_once(
-                writer,
-                args,
-                weights_folder,
-                num_iter,
-                net,
-                eval_test_dataloader,
-                best_test_precision_0_5,
-                best_test_precision_0_8,
-                "test",
-                cal_accuracy_0_5,
-                cal_accuracy_0_8,
-                total_batch_num=eval_test_batch_num,
-            )
-            best_train_precision_0_5, best_train_precision_0_8 = eval_once(
-                writer,
-                args,
-                weights_folder,
-                num_iter,
-                net,
-                eval_train_dataloader,
-                best_train_precision_0_5,
-                best_train_precision_0_8,
-                "train",
-                cal_accuracy_0_5,
-                cal_accuracy_0_8,
-                total_batch_num=eval_train_batch_num,
-            )
-        if num_iter % 20000 == 0 and num_iter > 100:
-            lr *= lr_decay
-            optimizer = optim.Adam(net.parameters(), lr=lr)
-
-        # load data
-        net.train()
-        rgb, _, label, normal = batch_data
-        rgb = rgb.cuda(non_blocking=True)
-        normal = normal.cuda(non_blocking=True)
-
-        label = label.cuda(non_blocking=True)
-
-        optimizer.zero_grad()
-        prob_map = net(rgb, normal)
-
-        loss = criterion(prob_map, label)
-
-        loss.backward()
-        if grad_clip > 0:
-            clip_grad_norm_(net.parameters(), grad_clip)
-        optimizer.step()
-
-        if batch_num % 10 == 0:
-            if args.local_rank == 0:
-                print(f"iter:{num_iter}, batch:{batch_num}, loss:{loss}")
-                writer.add_scalar("loss_train/loss", loss, num_iter)
-
-        num_iter += 1
-        if num_iter % 100 == 0:
-            if args.local_rank == 0:
-                state_dict = dict()
-                state_dict["total_iter"] = num_iter
-                if torch.cuda.device_count() > 1:
-                    state_dict["net"] = net.module.state_dict()
-                else:
-                    state_dict["net"] = net.state_dict()
-                torch.save(
-                    state_dict,
-                    os.path.join(
-                        weights_folder,
-                        "rgbd_{}_iter_{}.pth".format(args.basenet_type, num_iter),
-                    ),
-                )
-
-        if num_iter == end_iter:
-            break
-    torch.cuda.empty_cache()
-
-if args.local_rank == 0:
-    state_dict = dict()
-    state_dict["total_iter"] = num_iter
-    if torch.cuda.device_count() > 1:
-        state_dict["net"] = net.module.state_dict()
-    else:
-        state_dict["net"] = net.state_dict()
-    torch.save(
-        state_dict,
-        os.path.join(
-            weights_folder, "rgbd_{}_iter_{}.pth".format(args.basenet_type, num_iter)
-        ),
+def save_iter_checkpoint(num_iter):
+    """Net-only snapshot (upstream's format); prune non-kept older ones."""
+    path = os.path.join(
+        weights_folder, "rgbd_{}_iter_{}.pth".format(args.basenet_type, num_iter)
     )
+    save_checkpoint(
+        {"total_iter": num_iter, "net": train_state.net_state_dict()}, path
+    )
+    if keep_iter_every > 0:
+        for name in os.listdir(weights_folder):
+            prefix = "rgbd_{}_iter_".format(args.basenet_type)
+            if name.startswith(prefix) and name.endswith(".pth"):
+                it = int(name[len(prefix) : -4])
+                if it < num_iter and it % keep_iter_every != 0:
+                    os.remove(os.path.join(weights_folder, name))
+
+
+# the monitor-eval bests survive a resume (else best_0_8_test.pth is overwritten
+# by the first eval after every relaunch)
+best_test_precision_0_8 = train_state.extra.get("best_test_precision_0_8", 0.0)
+best_test_precision_0_5 = train_state.extra.get("best_test_precision_0_5", 0.0)
+best_train_precision_0_8 = train_state.extra.get("best_train_precision_0_8", 0.0)
+best_train_precision_0_5 = train_state.extra.get("best_train_precision_0_5", 0.0)
+
+loss_window = []
+t_last, iter_last = time.time(), start_iter
+data_iter = iter(dataloader)
+while train_state.num_iter < end_iter:
+    num_iter = train_state.num_iter
+    if num_iter % 400 == 0 and not num_iter == 0:
+        best_test_precision_0_5, best_test_precision_0_8 = eval_once(
+            writer,
+            args,
+            weights_folder,
+            num_iter,
+            net,
+            eval_test_dataloader,
+            best_test_precision_0_5,
+            best_test_precision_0_8,
+            "test",
+            cal_accuracy_0_5,
+            cal_accuracy_0_8,
+            total_batch_num=eval_test_batch_num,
+        )
+        best_train_precision_0_5, best_train_precision_0_8 = eval_once(
+            writer,
+            args,
+            weights_folder,
+            num_iter,
+            net,
+            eval_train_dataloader,
+            best_train_precision_0_5,
+            best_train_precision_0_8,
+            "train",
+            cal_accuracy_0_5,
+            cal_accuracy_0_8,
+            total_batch_num=eval_train_batch_num,
+        )
+        train_state.extra.update(
+            best_test_precision_0_8=float(best_test_precision_0_8),
+            best_test_precision_0_5=float(best_test_precision_0_5),
+            best_train_precision_0_8=float(best_train_precision_0_8),
+            best_train_precision_0_5=float(best_train_precision_0_5),
+        )
+
+    # load data
+    rgb, _, label, normal = next(data_iter)
+    rgb = rgb.cuda(non_blocking=True)
+    normal = normal.cuda(non_blocking=True)
+    label = label.cuda(non_blocking=True).float()
+
+    # maybe_decay (upstream: lr *= lr_decay and a fresh Adam every 20000
+    # iterations) + forward/backward/clip/step, then num_iter += 1
+    loss = train_state.step((rgb, normal), label).item()
+    loss_window.append(loss)
+
+    if num_iter % 10 == 0:
+        if args.local_rank == 0:
+            print(f"iter:{num_iter}, lr:{train_state.lr:.3g}, loss:{loss}", flush=True)
+            writer.add_scalar("loss_train/loss", loss, num_iter)
+            writer.add_scalar("loss_train/lr", train_state.lr, num_iter)
+
+    num_iter = train_state.num_iter
+    if args.local_rank == 0:
+        if num_iter % 100 == 0:
+            now = time.time()
+            ledger.write(
+                json.dumps(
+                    {
+                        "iter": num_iter,
+                        "loss_mean100": sum(loss_window) / len(loss_window),
+                        "lr": train_state.lr,
+                        "it_per_s": (num_iter - iter_last) / (now - t_last),
+                        "time": now,
+                    }
+                )
+                + "\n"
+            )
+            ledger.flush()
+            loss_window, t_last, iter_last = [], now, num_iter
+        if num_iter % save_latest_every == 0 or num_iter == end_iter:
+            # net + optimizer + lr + iteration, written atomically
+            save_checkpoint(
+                train_state.state_dict(), os.path.join(weights_folder, "latest.pth")
+            )
+        if num_iter % save_iter_every == 0 or num_iter == end_iter:
+            save_iter_checkpoint(num_iter)
+
+num_iter = train_state.num_iter
 
 eval_once(
     writer,

@@ -50,7 +50,7 @@ python3 gen_normals.py
 ```bash
 cd rgb_matters
 
-# bash train.sh [config name] [GPU Ids] [ddp port](default=12345)
+# bash train.sh [GPU Ids] [config name] [ddp port](default=12345)
 bash train.sh 0 rs_rs_no_norm 12345 # training with rs_rs_no_norm.yaml config with GPU 0.
 ```
 
@@ -58,7 +58,7 @@ bash train.sh 0 rs_rs_no_norm 12345 # training with rs_rs_no_norm.yaml config wi
 ```bash
 cd rgb_matters
 
-# bash train.sh [config name] [GPU Ids] [ddp port](default=12345)
+# bash train.sh [GPU Ids] [config name] [ddp port](default=12345)
 bash train.sh 1,2 rs_rs_no_norm  # training with rs_rs_no_norm.yaml config with GPU 1 and 2.
 ```
 

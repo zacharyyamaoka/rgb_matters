@@ -13,6 +13,7 @@ import torchvision.transforms as transforms
 
 from .utils.label_loader import LabelLoader
 from .utils.normal_loader import NormalLoader
+from .cache import SceneCache
 from ..constant import NORMALS_DIR, GRASPNET_ROOT, LABEL_DIR
 
 
@@ -29,6 +30,8 @@ class GraspNetDataset(Dataset):
         colorjitter_scale=0,
         random_crop=0,
         normaljitter_scale=0,
+        scene_ids=[],
+        cache_dir=None,
     ):
         """
         Graspnet Dataset.
@@ -48,8 +51,14 @@ class GraspNetDataset(Dataset):
         self.camera = camera
         self.normals_dir = normals_dir
         self.use_normal = use_normal
-        self.graspnet = GraspNet(root=graspnet_root, camera=camera, split=split)
+        # split="custom" + scene_ids allows subset training (fork-only feature)
+        self.graspnet = GraspNet(
+            root=graspnet_root, camera=camera, split=split, sceneIds=scene_ids
+        )
         self.label_loader = LabelLoader(label_root)
+        # optional NVMe cache of resized rgb + labels (data/cache.py); scenes
+        # missing from it fall back to the disk read below
+        self.cache = SceneCache(cache_dir, camera)
         self.normal_loader = NormalLoader(self.normals_dir)
         self.grayscale = grayscale
         self.colorjitter = colorjitter_scale > 0
@@ -97,6 +106,25 @@ class GraspNetDataset(Dataset):
             np.array: Label is a numpy array.
             np.array: Normal is a numpy array of shape (3, 224, 224).
         """
+        if not isinstance(args[0], int):
+            return self._load_item(*args)
+        # a corrupt image must not kill a multi-day training run: log and
+        # substitute the next sample (tuple access above still fails loudly
+        # so data problems stay visible when a sample is probed directly)
+        try:
+            return self._load_item(args[0])
+        except (OSError, ValueError, EOFError) as e:
+            import sys
+
+            print(
+                f"[GraspNetDataset] decode error at index {args[0]}: {e} "
+                "-- substituting next sample",
+                file=sys.stderr,
+                flush=True,
+            )
+            return self._load_item((args[0] + 1) % len(self))
+
+    def _load_item(self, *args):
         if isinstance(args[0], int):
             rgb_path, depth_path, _, _, _, scene_name, ann_id = self.graspnet.loadData(
                 args[0]
@@ -114,24 +142,36 @@ class GraspNetDataset(Dataset):
             normal = self.normal_transform(normal)
         else:
             normal = torch.tensor([])
-        rgb = Image.open(rgb_path)
-        rgb = self.rgb_transform(rgb)
+        if self.cache.has(scene_id):
+            # the cached rgb is already Resize((288, 384))'d, so the transform's
+            # resize is an identity (PIL returns a copy at equal size); depth is
+            # unused by training and eval_once, so it is not cached
+            rgb = self.rgb_transform(self.cache.rgb_pil(scene_id, ann_id))
+            depth = torch.tensor([])
+            # WHY bool: a float32 label is 10 MB; collating 16 of them through
+            # worker shared memory capped training at ~0.4 it/s. Consumers call
+            # .float() after .cuda() (identical values, test_cache.py)
+            label = torch.from_numpy(self.cache.label(scene_id, ann_id))
+        else:
+            rgb = Image.open(rgb_path)
+            rgb = self.rgb_transform(rgb)
 
-        depth = Image.open(depth_path)
-        resize = transforms.Resize((288, 384))
-        totensor = transforms.ToTensor()
-        depth_trans_list = [resize]
-        depth_trans = transforms.Compose(depth_trans_list)
-        depth = depth_trans(depth)
-        depth = totensor(np.array(depth))
+            depth = Image.open(depth_path)
+            resize = transforms.Resize((288, 384))
+            totensor = transforms.ToTensor()
+            depth_trans_list = [resize]
+            depth_trans = transforms.Compose(depth_trans_list)
+            depth = depth_trans(depth)
+            depth = totensor(np.array(depth))
 
-        label = torch.tensor(
-            self.label_loader.load_label(
-                scene_id=scene_id, camera=self.camera, ann_id=ann_id
-            ).astype(np.float32)
-        )
+            label = torch.tensor(
+                self.label_loader.load_label(
+                    scene_id=scene_id, camera=self.camera, ann_id=ann_id
+                ).astype(np.float32)
+            )
 
         if self.random_crop > 0:
+            label = label.float()  # interpolate needs float (cached labels are bool)
             reduce_size = random.random() * self.random_crop
             new_size = 1 - reduce_size
             origin_shape = np.array(
