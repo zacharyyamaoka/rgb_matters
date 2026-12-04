@@ -5,6 +5,8 @@ difference with a t-interval over scenes (pairing removes scene difficulty), plu
 a 10k-resample bootstrap interval as a check.
 
     paired_gain.py <run_id A (control)> <run_id B (treatment)>
+    paired_gain.py <A1,A2,...> <B1,B2,...>   (seed replicates: each arm's per-scene
+        AP is averaged over its runs first, so seed noise lands in the interval)
 """
 
 import json
@@ -27,7 +29,13 @@ def per_scene(run_id):
     return {s: mean(v) for s, v in d.items()}
 
 
-a, b = per_scene(sys.argv[1]), per_scene(sys.argv[2])
+def arm(ids):
+    runs = [per_scene(r) for r in ids.split(",")]
+    common = set.intersection(*(set(r) for r in runs))
+    return {s: mean(r[s] for r in runs) for s in common}
+
+
+a, b = arm(sys.argv[1]), arm(sys.argv[2])
 scenes = sorted(set(a) & set(b))
 diff = [b[s] - a[s] for s in scenes]
 n = len(diff)
