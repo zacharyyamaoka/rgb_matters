@@ -254,6 +254,31 @@ graspnet_train = GraspNetDataset(
     scene_ids=train_scene_ids,
     cache_dir=cache_dir,
 )
+# fork-only extra_train_cameras: also train on the same scenes seen by other
+# cameras (frames from <cache_dir>/<camera>/), e.g. Kinect + RealSense. The
+# monitor evals stay on train_camera / test_camera.
+extra_train_cameras = list(train_config.get("extra_train_cameras", []))
+if extra_train_cameras:
+    graspnet_train = torch.utils.data.ConcatDataset(
+        [graspnet_train]
+        + [
+            GraspNetDataset(
+                graspnet_root=args.dataset_root,
+                label_root=train_label_root,
+                use_normal=use_normal,
+                camera=cam,
+                split=train_split,
+                grayscale=grayscale,
+                colorjitter_scale=colorjitter_scale,
+                random_crop=random_crop,
+                scene_ids=train_scene_ids,
+                cache_dir=cache_dir,
+            )
+            for cam in extra_train_cameras
+        ]
+    )
+    print(f"\033[034mtraining cameras: {[train_camera] + extra_train_cameras}, "
+          f"{len(graspnet_train)} frames\033[0m")
 if torch.cuda.device_count() > 1:
     train_sampler = torch.utils.data.distributed.DistributedSampler(
         dataset=graspnet_train, shuffle=False
