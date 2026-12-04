@@ -3,7 +3,7 @@
 scene at a time, without the 2.5 MB-per-frame .npy intermediate (57 GB for 90
 Kinect scenes vs ~8 GB of cache).
 
-Same label rule as gen_labels.py (gen_label.get_grid_label, friction threshold
+Same label rule as gen_labels.py (gen_label.batch_get_grid_label = get_grid_label vectorised, friction threshold
 0.1, collision-filtered, the RealSense set was made with it); verify with
 --compare_cache against an existing cache (byte-equal label indices).
 
@@ -32,7 +32,7 @@ import torchvision.transforms as transforms
 from graspnetAPI import GraspNet
 from rgb_matters.constant import GRASPNET_ROOT
 from rgb_matters.data.cache import FRAMES_PER_SCENE, LABEL_SHAPE, RGB_HW, scene_path, write_scene
-from rgb_matters.data.utils.gen_label import get_grid_label
+from rgb_matters.data.utils.gen_label import batch_get_grid_label
 
 DATASET_LOCK = "/home/bam/.local/state/grasp-bench-dataset-workers.lock"
 MIRROR_ROOT = "/home/bam/.cache/rgbm_label_mirror2"
@@ -107,7 +107,7 @@ def build_scene(job):
         for ann_id in range(FRAMES_PER_SCENE):
             stdout, sys.stdout = sys.stdout, devnull  # gen_label prints per grasp batch
             try:
-                label = get_grid_label(scene_id=scene_id, camera=camera, ann_id=ann_id, graspnet=g,
+                label = batch_get_grid_label(scene_id=scene_id, camera=camera, ann_id=ann_id, graspnet=g,
                                        grasp_labels=grasp_labels, collision_labels=collision_labels)
             finally:
                 sys.stdout = stdout
