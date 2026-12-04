@@ -10,7 +10,7 @@ set -eu
 cd "$(dirname "$0")/.."
 PY=/home/bam/.local/share/rgbm_train/venv/bin/python
 OUT=/archive/datasets/grasp_3dof_race/claude/rgbm_cache_kinect
-CHECK=/home/bam/.cache/rgbm_label_check3
+CHECK=/home/bam/.cache/rgbm_label_check_fast
 REF=/home/bam/.local/share/rgbm_cache
 "$PY" gen_label_cache.py --camera realsense --scenes 0 --cache_dir "$CHECK" --compare_cache "$REF"
 "$PY" gen_label_cache.py --camera kinect --start 0 --end 10 --cache_dir "$OUT"

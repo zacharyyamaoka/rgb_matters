@@ -3,7 +3,8 @@
 scene at a time, without the 2.5 MB-per-frame .npy intermediate (57 GB for 90
 Kinect scenes vs ~8 GB of cache).
 
-Same label rule as gen_labels.py (gen_label.batch_get_grid_label = get_grid_label vectorised, friction threshold
+Same label rule as gen_labels.py (fast_label.SceneLabeler = loadGrasp + get_grid_label with the
+frame-invariant work hoisted, friction threshold
 0.1, collision-filtered, the RealSense set was made with it); verify with
 --compare_cache against an existing cache (byte-equal label indices).
 
@@ -32,7 +33,7 @@ import torchvision.transforms as transforms
 from graspnetAPI import GraspNet
 from rgb_matters.constant import GRASPNET_ROOT
 from rgb_matters.data.cache import FRAMES_PER_SCENE, LABEL_SHAPE, RGB_HW, scene_path, write_scene
-from rgb_matters.data.utils.gen_label import batch_get_grid_label
+from rgb_matters.data.utils.fast_label import SceneLabeler
 
 DATASET_LOCK = "/home/bam/.local/state/grasp-bench-dataset-workers.lock"
 MIRROR_ROOT = "/home/bam/.cache/rgbm_label_mirror2"
@@ -103,14 +104,9 @@ def build_scene(job):
         collision_labels = g.loadCollisionLabels(scene_id)
         rgb = read_rgb(mirror, camera, scene_id)
         pos, offsets = [], [0]
-        devnull = open(os.devnull, "w")
+        labeler = SceneLabeler(mirror, scene_id, camera, grasp_labels, collision_labels)
         for ann_id in range(FRAMES_PER_SCENE):
-            stdout, sys.stdout = sys.stdout, devnull  # gen_label prints per grasp batch
-            try:
-                label = batch_get_grid_label(scene_id=scene_id, camera=camera, ann_id=ann_id, graspnet=g,
-                                       grasp_labels=grasp_labels, collision_labels=collision_labels)
-            finally:
-                sys.stdout = stdout
+            label = labeler.grid_label(ann_id)
             assert label.shape == LABEL_SHAPE, label.shape
             idx = np.flatnonzero(label).astype(np.uint32)
             pos.append(idx)
