@@ -205,6 +205,20 @@ if resume_path is not None:
         f"\033[034mresumed {resume_path} at iter {train_state.num_iter}, "
         f"lr {train_state.lr}\033[0m"
     )
+# fork-only init_weights: start a NEW run (iteration 0, fresh Adam) from another
+# model's net weights, e.g. the authors' released Kinect model for a RealSense
+# fine-tune. Ignored once the run has its own latest.pth (a resume wins).
+init_weights = train_config.get("init_weights")
+if resume_path is None and init_weights:
+    net_only = load_checkpoint(init_weights, map_location="cuda")["net"]
+    # strict=False only for the released models' unused normal_net/post_conv
+    # (an RGB-only net never builds them); every RGB-only key must load
+    missing, unexpected = (net.module if hasattr(net, "module") else net).load_state_dict(
+        net_only, strict=False
+    )
+    assert not missing, missing
+    assert all(k.startswith(("normal_net.", "post_conv.")) for k in unexpected), unexpected
+    print(f"\033[034minitialised net from {init_weights}\033[0m")
 start_iter = train_state.num_iter
 
 if torch.cuda.device_count() > 1:
