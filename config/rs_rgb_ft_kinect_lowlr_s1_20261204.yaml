@@ -1,0 +1,48 @@
+# AP-falls-with-training diagnosis (2026-12-03). The 'test' monitor slot is a
+# VALIDATION split: held-out train scenes 90-99 (train objects, new layouts),
+# never test_seen; eval_fixed_subset makes it 80 fixed frames + 80 fixed
+# un-augmented train frames, with the val label MSE in ledger.jsonl.
+# SEED-1 REPLICATE of rs_rgb_ft_kinect_lowlr_20261204 (data order + aug seed; is a 22.x AP signal or noise?). Original header:
+# NEXT FIX after rs_rgb_ft_kinect_20261203: its val top-20 precision peaked at the
+# FIRST snapshot (0.526 at 4k, from 0.329 un-tuned) and fell to 0.48 by 16k at
+# lr 1e-4 -> 1e-5: the Kinect prior washes out. So: same init + augmentation,
+# 5x lower constant lr (2e-5), 8k iters, a snapshot every 1k, early stopping =
+# argmax val top-20 precision (scripts/select_and_score.sh). Caveat: the authors'
+# Kinect training saw scenes 90-99 (Kinect images), so this val split is not
+# clean for this init.
+batch_size: 16
+eval_batch_size: 1
+eval_train_batch_num: 80
+eval_test_batch_num: 80
+train_camera: realsense
+test_camera: realsense
+lr: 2e-5
+lr_decay: 0.1
+grad_clip: 5.0
+iters: 8000
+num_layers: 50
+use_normal: False
+normal_only: False
+augmentation:
+  grayscale: False
+  colorjitter_scale: 0.3
+  random_crop: 0.5
+
+split:
+  test_split: custom
+  train_split: custom
+  train_scene_ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89]
+  test_scene_ids: [90, 91, 92, 93, 94, 95, 96, 97, 98, 99]
+
+loss:
+  pos: 1.0
+  neg: 1.0
+
+cache_dir: /home/bam/.local/share/rgbm_cache
+seed: 1
+save_latest_every: 500
+save_iter_every: 1000
+keep_iter_every: 1000
+decay_every: 1000000
+eval_fixed_subset: true
+init_weights: /home/bam/bam_ws_repos/src/external/rgb_matters/weights/kn_no_norm_76800.pth
