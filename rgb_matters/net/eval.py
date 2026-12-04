@@ -19,9 +19,14 @@ def eval_once(
     cal_accuracy_0_5,
     cal_accuracy_0_8,
     total_batch_num=50,
+    stats=None,
 ):
+    # stats (fork-only): if a dict is passed it receives the split's mean label
+    # MSE (the training loss on these frames; on held-out frames = val loss)
+    # and the 0.8-threshold monitor numbers
     torch.cuda.empty_cache()
     net.eval()
+    mse_list = []
     with torch.no_grad():
         acc_list_0_5 = []
         acc_list_0_8 = []
@@ -35,6 +40,7 @@ def eval_once(
             normal = normal.cuda(non_blocking=True)
             label = label.cuda(non_blocking=True).float()  # cached labels are bool
             prob_map = net(rgb, normal)
+            mse_list.append(torch.mean((prob_map - label) ** 2).item())
             (
                 acc_true_0_5,
                 acc_false_0_5,
@@ -84,6 +90,14 @@ def eval_once(
             mean_pred_true_num_0_8,
             mean_topk_acc_0_8,
         ) = mean_acc_0_8
+        if stats is not None:
+            stats.update(
+                mse=float(np.mean(mse_list)),
+                topk_0_8=float(mean_topk_acc_0_8),
+                recall_0_8=float(mean_acc_true_0_8),
+                precision_0_8=float(mean_precision_0_8),
+                n=len(mse_list),
+            )
         if args.local_rank == 0:
             if best_precision_0_8 < mean_precision_0_8:
                 if split == "test":

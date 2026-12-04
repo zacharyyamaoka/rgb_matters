@@ -50,7 +50,8 @@ def main():
     if os.path.exists(ledger):
         for line in open(ledger):
             r = json.loads(line)
-            loss[r["iter"]] = r["loss_mean100"]  # last write wins (resumes rewrite)
+            if "loss_mean100" in r:  # eval rows (train.py eval_fixed_subset) carry no loss
+                loss[r["iter"]] = r["loss_mean100"]  # last write wins (resumes rewrite)
 
     models = sorted({m for v in rows.values() for m in v})
     out = []

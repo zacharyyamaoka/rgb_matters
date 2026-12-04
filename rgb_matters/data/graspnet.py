@@ -17,6 +17,15 @@ from .cache import SceneCache
 from ..constant import NORMALS_DIR, GRASPNET_ROOT, LABEL_DIR
 
 
+def nearest_resize(t, out_h, out_w):
+    """F.interpolate(t[None], (out_h, out_w), mode="nearest")[0] for a (C, H, W)
+    tensor of any dtype: source index = floor(dst * in / out), clamped."""
+    in_h, in_w = t.shape[1], t.shape[2]
+    rows = torch.clamp((torch.arange(out_h, dtype=torch.float32) * (in_h / out_h)).floor().long(), max=in_h - 1)
+    cols = torch.clamp((torch.arange(out_w, dtype=torch.float32) * (in_w / out_w)).floor().long(), max=in_w - 1)
+    return t[:, rows][:, :, cols]
+
+
 class GraspNetDataset(Dataset):
     def __init__(
         self,
@@ -171,7 +180,6 @@ class GraspNetDataset(Dataset):
             )
 
         if self.random_crop > 0:
-            label = label.float()  # interpolate needs float (cached labels are bool)
             reduce_size = random.random() * self.random_crop
             new_size = 1 - reduce_size
             origin_shape = np.array(
@@ -205,9 +213,11 @@ class GraspNetDataset(Dataset):
             new_rgb = F.interpolate(
                 crop_rgb.unsqueeze(0), (rgb.shape[1], rgb.shape[2])
             )[0]
-            new_label = F.interpolate(
-                crop_label.unsqueeze(0), (label.shape[1], label.shape[2])
-            )[0]
+            # WHY a gather, not F.interpolate: interpolate needs a float label
+            # (10 MB per sample through worker shared memory, the ~0.4 it/s
+            # bottleneck cache.py removed); nearest_resize is the same nearest
+            # rule on any dtype (tests/test_random_crop.py)
+            new_label = nearest_resize(crop_label, label.shape[1], label.shape[2])
             if self.use_normal:
                 new_normal = F.interpolate(
                     crop_normal.unsqueeze(0), (normal.shape[1], normal.shape[2])

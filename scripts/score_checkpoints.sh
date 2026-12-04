@@ -44,7 +44,7 @@ for IT in "$@"; do
     [ -f "$MARK" ] && continue
     log "iter $IT: scoring $CELL"
     (cd "$GB" && env -u VIRTUAL_ENV RGBM_UPSTREAM_CHECKPOINT="$CKPT" GRASP_BENCH_RGB_MATTERS_CHECKPOINT="$CKPT" .venv/bin/grasp-bench run \
-        --cell "$CELL" --notes "rs_rgb_upstream_20261203 iter $IT $CKPT") >> "$RUN_DIR/score.log" 2>&1
+        --cell "$CELL" --notes "$(basename "$RUN_DIR") iter $IT $CKPT") >> "$RUN_DIR/score.log" 2>&1
     RC=$?
     log "iter $IT: $CELL rc=$RC"
     if [ "$RC" -eq 0 ]; then touch "$MARK"; else ALL_OK=0; fi

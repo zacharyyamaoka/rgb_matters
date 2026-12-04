@@ -121,6 +121,14 @@ seed = int(train_config.get("seed", 0))
 save_latest_every = int(train_config.get("save_latest_every", 100))
 save_iter_every = int(train_config.get("save_iter_every", 4000))
 keep_iter_every = int(train_config.get("keep_iter_every", 0))
+# paper recipe (RGB Matters sec. V): lr / 10 every 20k batches; upstream's
+# configs use lr_decay 0.8 at the same 20k cadence. A rung compresses it.
+decay_every = int(train_config.get("decay_every", 20000))
+# WHY eval_fixed_subset: upstream's monitor evals draw 80 random test frames
+# (noisy) and the first 80 train frames (= scene 0 only, augmented). A fixed,
+# evenly spaced, un-augmented subset makes the val/train curves comparable
+# across evals and runs (checkpoint selection reads them from ledger.jsonl).
+eval_fixed_subset = bool(train_config.get("eval_fixed_subset", False))
 torch.manual_seed(seed)
 
 if args.local_rank == 0:
@@ -164,7 +172,12 @@ def criterion(prob_map, label):
 
 
 train_state = TrainState(
-    net, lr=lr, lr_decay=lr_decay, grad_clip=grad_clip, loss_fn=criterion
+    net,
+    lr=lr,
+    lr_decay=lr_decay,
+    grad_clip=grad_clip,
+    loss_fn=criterion,
+    decay_every=decay_every,
 )
 
 if args.run_dir is not None:
@@ -239,19 +252,44 @@ if torch.cuda.device_count() > 1:
     )
 if args.local_rank == 0:
     print("\033[034mdataset loaded\033[0m")
+graspnet_train_eval = graspnet_train
+if eval_fixed_subset:
+    graspnet_train_eval = GraspNetDataset(
+        graspnet_root=args.dataset_root,
+        label_root=train_label_root,
+        use_normal=use_normal,
+        camera=train_camera,
+        split=train_split,
+        grayscale=grayscale,
+        colorjitter_scale=0,
+        random_crop=0,
+        scene_ids=train_scene_ids,
+        cache_dir=cache_dir,
+    )
+
+
+def _fixed_subset(dataset, count):
+    step = max(1, len(dataset) // count)
+    return torch.utils.data.Subset(dataset, list(range(0, len(dataset), step))[:count])
+
+
 if torch.cuda.device_count() == 1:
     # persistent_workers: eval loaders are re-iterated every 400 iters; without
     # it every eval respawns worker processes (~100s of spawn cycles per run),
     # which is where the 2026-07-10 deadlock hung the whole training
     eval_test_dataloader = DataLoader(
-        graspnet_test,
-        shuffle=True,
+        _fixed_subset(graspnet_test, eval_test_batch_num)
+        if eval_fixed_subset
+        else graspnet_test,
+        shuffle=not eval_fixed_subset,
         batch_size=eval_batch_size,
         num_workers=2,  # eval loaders may read /archive (HDD shared with the arm)
         persistent_workers=True,
     )
     eval_train_dataloader = DataLoader(
-        graspnet_train,
+        _fixed_subset(graspnet_train_eval, eval_train_batch_num)
+        if eval_fixed_subset
+        else graspnet_train,
         shuffle=False,
         batch_size=eval_batch_size,
         num_workers=2,  # eval loaders may read /archive (HDD shared with the arm)
@@ -344,6 +382,7 @@ data_iter = iter(dataloader)
 while train_state.num_iter < end_iter:
     num_iter = train_state.num_iter
     if num_iter % 400 == 0 and not num_iter == 0:
+        test_stats, train_stats = {}, {}
         best_test_precision_0_5, best_test_precision_0_8 = eval_once(
             writer,
             args,
@@ -357,6 +396,7 @@ while train_state.num_iter < end_iter:
             cal_accuracy_0_5,
             cal_accuracy_0_8,
             total_batch_num=eval_test_batch_num,
+            stats=test_stats,
         )
         best_train_precision_0_5, best_train_precision_0_8 = eval_once(
             writer,
@@ -371,7 +411,14 @@ while train_state.num_iter < end_iter:
             cal_accuracy_0_5,
             cal_accuracy_0_8,
             total_batch_num=eval_train_batch_num,
+            stats=train_stats,
         )
+        if args.local_rank == 0:
+            for split_name, st in (("test", test_stats), ("train", train_stats)):
+                ledger.write(
+                    json.dumps({"eval": split_name, "iter": num_iter, **st}) + "\n"
+                )
+            ledger.flush()
         train_state.extra.update(
             best_test_precision_0_8=float(best_test_precision_0_8),
             best_test_precision_0_5=float(best_test_precision_0_5),
