@@ -1,0 +1,43 @@
+# AP-falls-with-training diagnosis (2026-12-03). The 'test' monitor slot is a
+# VALIDATION split: held-out train scenes 90-99 (train objects, new layouts),
+# never test_seen; eval_fixed_subset makes it 80 fixed frames + 80 fixed
+# un-augmented train frames, with the val label MSE in ledger.jsonl.
+# RUNG C: the full paper recipe compressed 7.5x onto the 8k-iter rung: rung B's
+# augmentation + lr 1e-3 decayed by 10 at 1/3 and 2/3 of the run (paper: at 20k
+# and 40k of 60k). Checks that lr 1e-3 is stable here (rung A collapsed to the
+# all-zero map at 4.4k with lr 4e-4; the 120k run did at 8.6k).
+batch_size: 16
+eval_batch_size: 1
+eval_train_batch_num: 80
+eval_test_batch_num: 80
+train_camera: realsense
+test_camera: realsense
+lr: 1e-3
+lr_decay: 0.1
+grad_clip: 5.0
+iters: 8000
+num_layers: 50
+use_normal: False
+normal_only: False
+augmentation:
+  grayscale: False
+  colorjitter_scale: 0.3
+  random_crop: 0.5
+
+split:
+  test_split: custom
+  train_split: custom
+  train_scene_ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+  test_scene_ids: [90, 91, 92, 93, 94, 95, 96, 97, 98, 99]
+
+loss:
+  pos: 1.0
+  neg: 1.0
+
+cache_dir: /home/bam/.local/share/rgbm_cache
+seed: 0
+save_latest_every: 500
+save_iter_every: 1000
+keep_iter_every: 1000
+decay_every: 2667
+eval_fixed_subset: true
