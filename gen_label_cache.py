@@ -117,18 +117,26 @@ def build_scene(job):
         shutil.rmtree(mirror, ignore_errors=True)
 
 
-def compare(cache_dir, ref_dir, camera, scene_ids):
+def compare(cache_dir, ref_dir, camera, scene_ids, max_diff_frac=1e-4):
+    """Per frame, the label cells in exactly one of the two caches. Passes when the
+    rgb is identical and differing cells are <= max_diff_frac of the reference
+    positives (fast_label's anchor argmax may resolve ~1e-15 ties differently)."""
     ok = True
     for s in scene_ids:
         a = np.load(scene_path(cache_dir, camera, s))
         b = np.load(scene_path(ref_dir, camera, s))
-        same_labels = np.array_equal(a["pos"], b["pos"]) and np.array_equal(a["offsets"], b["offsets"])
+        diff = 0
+        for f in range(FRAMES_PER_SCENE):
+            x = a["pos"][a["offsets"][f]:a["offsets"][f + 1]]
+            y = b["pos"][b["offsets"][f]:b["offsets"][f + 1]]
+            diff += len(np.setxor1d(x, y))
         ra = np.load(scene_path(cache_dir, camera, s).replace(".label.npz", ".rgb.npy"), mmap_mode="r")
         rb = np.load(scene_path(ref_dir, camera, s).replace(".label.npz", ".rgb.npy"), mmap_mode="r")
         same_rgb = np.array_equal(ra, rb)
-        print(f"scene {s} {camera}: labels identical={same_labels} ({len(a['pos'])} vs {len(b['pos'])} positives), "
-              f"rgb identical={same_rgb}", flush=True)
-        ok &= same_labels and same_rgb
+        frac = diff / max(1, len(b["pos"]))
+        print(f"scene {s} {camera}: {len(a['pos'])} vs {len(b['pos'])} positives, "
+              f"{diff} cells differ ({frac:.2e}), rgb identical={same_rgb}", flush=True)
+        ok &= same_rgb and frac <= max_diff_frac
     return ok
 
 

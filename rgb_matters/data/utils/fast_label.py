@@ -22,7 +22,6 @@ from graspnetAPI.utils.xmlhandler import xmlReader
 from .gen_label import X_STEP, Y_STEP, get_view_angle_index
 from .generate_anchor_matrix import NUM_ANGLES, NUM_VIEWS, generate_matrix
 from .transformation import NUM_GRID_X, NUM_GRID_Y, batch_rgbdxyz_2_rgbxy_depth
-from .view_rotation import get_towards_and_angles
 
 NUM_API_VIEWS, NUM_API_ANGLES, NUM_API_DEPTHS = 300, 12, 4
 
@@ -45,12 +44,28 @@ class SceneLabeler:
             sampled_points, offsets, fric_coefs = self.grasp_labels[obj_idx]
             num_points = sampled_points.shape[0]
             mask = (fric_coefs <= self.thresh) & (fric_coefs > 0) & ~self.collision[i]
-            target_points = np.tile(sampled_points[:, None, None, None, :],
-                                    [1, NUM_API_VIEWS, NUM_API_ANGLES, NUM_API_DEPTHS, 1])[mask]
-            views = np.tile(self.template_views, [num_points, 1, 1, 1, 1])[mask]
+            # = np.tile(...)[mask] of loadGrasp, gathered instead of tiled (same
+            # values, same C order) - the tile is points x 14400 x 3 float64
+            pi, vi, ai, di = np.nonzero(mask)
+            target_points = sampled_points[pi]
+            views = self.template_views[0, vi, ai, di]
             angles = offsets[:, :, :, :, 0][mask]
             self._obj[key] = (target_points, batch_viewpoint_params_to_matrix(-views, angles))
         return self._obj[key]
+
+    def _towards_and_angles(self, Rs, chunk=200000):
+        """view_rotation.get_towards_and_angles as one (1440 x 9) @ (9 x n) product:
+        trace(inv(A) R) = sum_ij inv(A)_ij R_ji. That function materialises a
+        (120, 12, n, 3, 3) array per frame. Summation order differs, so an argmax
+        between two anchors tied to ~1e-15 can resolve differently (counted by
+        --compare_cache against the RealSense cache)."""
+        if not hasattr(self, "_inv_anchor"):
+            self._inv_anchor = np.linalg.inv(self.anchor_matrix).reshape(-1, 9)  # (1440, 9)
+        out = np.empty(len(Rs), dtype=np.int64)
+        for s in range(0, len(Rs), chunk):
+            Rt = Rs[s:s + chunk].transpose(0, 2, 1).reshape(-1, 9)
+            out[s:s + chunk] = np.argmax(self._inv_anchor @ Rt.T, axis=0)
+        return out // NUM_ANGLES, out % NUM_ANGLES
 
     def grid_label(self, ann_id):
         camera_pose = self.camera_poses[ann_id]
@@ -71,7 +86,7 @@ class SceneLabeler:
         Rs = (np.concatenate(rots) if rots else np.zeros((0, 9), np.float32)).astype(np.float64).reshape((-1, 3, 3))
         points = (np.concatenate(pts) if pts else np.zeros((0, 3), np.float32)).astype(np.float64)
         # get_grasp_label (gen_label.py), unchanged
-        views_index, angles_index = get_towards_and_angles(Rs, self.anchor_matrix)
+        views_index, angles_index = self._towards_and_angles(Rs)
         view_indexs = np.hstack([np.array([], dtype=np.float32), views_index])
         angle_indexs = np.hstack([np.array([], dtype=np.float32), angles_index])
         x, y, z = batch_rgbdxyz_2_rgbxy_depth(points=points, camera=self.camera)
