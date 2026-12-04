@@ -1,0 +1,42 @@
+# Two-camera pilot pair, FINE-TUNE start (2026-12-04): manifest S = scenes 0-9
+# (frozen), val = RealSense 90-99. Both arms: authors' Kinect RGB-only weights
+# (kn_no_norm_76800) as init, the lowlr recipe (aug crop 0.5 + jitter 0.3, lr 2e-5
+# constant, 8k, seed 0); pick = argmax val top-20 precision. The init saw Kinect
+# images of every train scene, equally for both arms, so the paired gain stays fair.
+# ARM: rsonly
+batch_size: 16
+eval_batch_size: 1
+eval_train_batch_num: 80
+eval_test_batch_num: 80
+train_camera: realsense
+test_camera: realsense
+lr: 2e-5
+lr_decay: 0.1
+grad_clip: 5.0
+iters: 8000
+num_layers: 50
+use_normal: False
+normal_only: False
+augmentation:
+  grayscale: False
+  colorjitter_scale: 0.3
+  random_crop: 0.5
+
+split:
+  test_split: custom
+  train_split: custom
+  train_scene_ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  test_scene_ids: [90, 91, 92, 93, 94, 95, 96, 97, 98, 99]
+
+loss:
+  pos: 1.0
+  neg: 1.0
+
+cache_dir: /home/bam/.local/share/rgbm_cache
+seed: 0
+save_latest_every: 500
+save_iter_every: 1000
+keep_iter_every: 1000
+decay_every: 1000000
+eval_fixed_subset: true
+init_weights: /home/bam/bam_ws_repos/src/external/rgb_matters/weights/kn_no_norm_76800.pth
